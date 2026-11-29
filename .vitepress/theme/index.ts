@@ -5,7 +5,7 @@ import theme from 'vitepress/theme'
 // 在 giscus.app 绑定仓库并取得 repoId/categoryId 后填入；留空时不渲染评论区，
 // 避免新仓库在讨论区尚未创建时出现错误组件
 const giscus = {
-  repo: 'liuli-moe/persephone-s-waltz',
+  repo: 'KaiHuaDou/persephone-s-waltz',
   repoId: '',
   categoryId: '',
 }

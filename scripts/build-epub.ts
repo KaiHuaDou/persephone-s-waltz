@@ -47,7 +47,7 @@ interface MediaFile {
 }
 
 const creator = 'ErinPtah'
-const publisher = 'liuli-moe'
+const publisher = 'KaiHuaDou'
 const language = 'zh-CN'
 
 const books: BookMeta[] = [

@@ -1,21 +1,23 @@
 import {
   type ContentData,
   type PageData,
+  type Route,
   type SiteConfig,
   type TransformPageContext,
   type UserConfig,
+  type VitePressData,
   createContentLoader,
   defineConfig,
 } from 'vitepress'
 import type { Sidebar, SidebarItem, SidebarMulti } from 'vitepress-sidebar/types'
 import { readFile, writeFile } from 'node:fs/promises'
+import { readFileSync, readdirSync } from 'node:fs'
 import { Feed } from 'feed'
 import { fileURLToPath } from 'node:url'
 import { generateSidebar } from 'vitepress-sidebar'
 import { pagefindPlugin } from 'vitepress-plugin-pagefind'
 import { parse } from 'node-html-parser'
 import path from 'node:path'
-import { readFileSync } from 'node:fs'
 
 const hostname = 'https://persephone-s-waltz.liuli.moe'
 
@@ -129,6 +131,41 @@ function buildSidebar(root: 'books' | 'original'): Sidebar {
   )
 }
 
+/** 收集某一侧的页面：键为配对标识（索引页按目录、章节按数字前缀），
+ *  值为 rewrites 之后的站点相对路径 */
+function collectLocalePages(dir: 'books' | 'original'): Map<string, string> {
+  const root = fileURLToPath(new URL(`../${dir}`, import.meta.url))
+  const pages = new Map<string, string>()
+  const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((it) => it.endsWith('.md'))
+  for (const file of files) {
+    const rel = file.replaceAll('\\', '/')
+    const slash = rel.lastIndexOf('/')
+    const folder = slash === -1 ? '' : rel.slice(0, slash)
+    const name = rel.slice(slash + 1)
+    // readme 在站点中被重写为 index：站点首页与各卷首页按所在目录配对
+    const stem = name === 'readme.md' ? 'index' : name.slice(0, -'.md'.length)
+    const dest = `${folder ? `${folder}/` : ''}${stem}.md`
+    const key = stem === 'index' ? folder : `${folder}/${stem.split('-')[0]}`
+    pages.set(key, dir === 'books' ? dest : `${dir}/${dest}`)
+  }
+  return pages
+}
+
+/** 中英两侧文件名不同（中文标题 vs 英文 slug），语言切换不能靠替换 locale 前缀；
+ *  按卷目录与章节编号把两边的页面配对，生成双向对照表 */
+function buildI18nPaths(): Record<string, string> {
+  const enPages = collectLocalePages('original')
+  const result: Record<string, string> = {}
+  for (const [key, zhPath] of collectLocalePages('books')) {
+    const enPath = enPages.get(key)
+    if (enPath) {
+      result[zhPath] = enPath
+      result[enPath] = zhPath
+    }
+  }
+  return result
+}
+
 /** 无 frontmatter description 的页面从正文提取，行为与 vitepress-plugin-twitter-card 一致 */
 function extractDescription(content: string, maxLength: number): string {
   const lines = content.split('\n')
@@ -220,6 +257,8 @@ async function rssItemHtml(siteConfig: SiteConfig, it: ContentData): Promise<str
 // 补 /original/ 前缀后与 locale 页面 URL 匹配
 const enSidebar = prefixSidebar(buildSidebar('original'), '/original/')
 
+const i18nPaths = buildI18nPaths()
+
 // 插件默认执行 `npx pagefind`，在某些 Windows/沙箱环境下 npx 会解析到工作区外的错误路径；
 // 直接调用本地安装的 pagefind 可避开 npx，且 CI 与本地行为一致
 const pagefindBin = fileURLToPath(new URL('../node_modules/pagefind/lib/runner/bin.cjs', import.meta.url))
@@ -251,19 +290,36 @@ const config: UserConfig = {
   },
   themeConfig: {
     nav: [
-      { text: 'GitHub', link: 'https://github.com/liuli-moe/persephone-s-waltz' },
+      { text: 'GitHub', link: 'https://github.com/KaiHuaDou/persephone-s-waltz' },
       {
         text: '社区',
         items: [
           { text: '原文（AO3）', link: 'https://archiveofourown.org/works/577310' },
           {
             text: 'epub 电子书',
-            link: 'https://github.com/liuli-moe/persephone-s-waltz/releases/latest',
+            link: 'https://github.com/KaiHuaDou/persephone-s-waltz/releases/latest',
           },
         ],
       },
     ],
     sidebar: buildSidebar('books'),
+    // 随 themeConfig 一并序列化到客户端，供 i18nRouting 查表
+    i18nPaths,
+    /** 两侧文件名不同，默认的「替换 locale 前缀」会指向对侧不存在的页面；
+     *  按当前页 relativePath 查双向映射表，查不到时回到目标语言首页。
+     *  该函数会被 toString 序列化后注入客户端，不能引用模块级变量 */
+    i18nRouting(
+      data: VitePressData<{ i18nPaths?: Record<string, string> }>,
+      route: Route,
+      targetLocale: string,
+    ): string {
+      const home = targetLocale === 'root' ? '/' : `/${targetLocale}/`
+      const target = data.theme.value.i18nPaths?.[route.data.relativePath]
+      if (!target) {
+        return home
+      }
+      return `/${target.replace(/index\.md$/, '').replace(/\.md$/, data.site.value.cleanUrls ? '' : '.html')}`
+    },
   },
   // 多 locale 时 vitepress 自动渲染语言切换器；locale 级配置深度叠加在根配置之上，
   // nav/中文侧边栏自动继承。root = 中文译文（books/），/original/ = 英文原文；
